@@ -114,21 +114,7 @@ class StripeService
      */
     public function getTrialProduct(): ?BoStripeProduct
     {
-        $fromVad = $this->getVadStripeProduct('trial_product_id');
-        if ($fromVad) {
-            return $fromVad;
-        }
-
-        // Fallback: pick any active trial product for the account.
-        $account = $this->getStripeAccount();
-        if (!$account) {
-            return null;
-        }
-
-        return BoStripeProduct::where('bo_stripe_account_id', $account->id)
-            ->where('is_active', 1)
-            ->where('premium', 0)
-            ->first();
+        return $this->resolveProduct('trial_product_id', 0);
     }
 
     /**
@@ -136,7 +122,29 @@ class StripeService
      */
     public function getPremiumProduct(): ?BoStripeProduct
     {
-        $fromVad = $this->getVadStripeProduct('subscription_product_id');
+        return $this->resolveProduct('subscription_product_id', 1);
+    }
+
+    /**
+     * Resolución por tiers, portada de contract-kit (StripeService::resolveProduct).
+     *
+     * El fallback que había --"cualquier producto activo de la cuenta"-- era
+     * inofensivo mientras la cuenta sólo tuviera productos en EUR. Con
+     * productos HUF en la MISMA cuenta de Stripe se vuelve una ruleta: un
+     * alemán puede salir cobrado en forintos. Los tiers degradados filtran
+     * por moneda antes de elegir.
+     *
+     * Tier 1: ruta VAD en sesión (camino feliz, resultado idéntico al de hoy).
+     * Tier 2: session('vad.currency_id') → bo_vad_products → producto (cubre
+     *         que se haya perdido bo_payment_route_id entre el render y la API).
+     * Tier 3: currency_id derivado del país (HU→HUF, resto EUR) — misma
+     *         consulta que el tier 2 con la moneda derivada.
+     * Tier 4: último recurso "cualquier producto" (se loguea como error), para
+     *         que el pago igual se intente si no hay nada de VAD.
+     */
+    private function resolveProduct(string $vadField, int $premium): ?BoStripeProduct
+    {
+        $fromVad = $this->getVadStripeProduct($vadField);
         if ($fromVad) {
             return $fromVad;
         }
@@ -146,10 +154,60 @@ class StripeService
             return null;
         }
 
+        $currencyId = (int) session('vad.currency_id') ?: $this->currencyIdFromCountry();
+        $isTest     = app()->environment('local', 'testing') ? 1 : 0;
+
+        $product = BoStripeProduct::query()
+            ->where('bo_stripe_account_id', $account->id)
+            ->where('is_active', 1)
+            ->where('premium', $premium)
+            ->whereIn('id', function ($q) use ($vadField, $currencyId, $isTest) {
+                $q->select($vadField)
+                    ->from('bo_vad_products')
+                    ->where('currency_id', $currencyId)
+                    ->where('is_test', $isTest)
+                    ->where('active', 1);
+            })
+            ->first();
+
+        if ($product) {
+            \Illuminate\Support\Facades\Log::warning(
+                'StripeService: resolved product via currency fallback (no VAD route)',
+                [
+                    'currency_id'  => $currencyId,
+                    'product_id'   => $product->id,
+                    'field'        => $vadField,
+                    'country_code' => session('country_code'),
+                ]
+            );
+
+            return $product;
+        }
+
+        \Illuminate\Support\Facades\Log::error(
+            'StripeService: dropping to "any product" fallback — VAD + currency lookup both failed',
+            [
+                'currency_id'  => $currencyId,
+                'premium'      => $premium,
+                'country_code' => session('country_code'),
+            ]
+        );
+
         return BoStripeProduct::where('bo_stripe_account_id', $account->id)
             ->where('is_active', 1)
-            ->where('premium', 1)
+            ->where('premium', $premium)
             ->first();
+    }
+
+    /**
+     * Default conservador: sólo el tráfico HU usa HUF; todo lo demás EUR.
+     * Los ids son los de `currencies` del BO (2 = EUR, 6 = HUF).
+     */
+    private function currencyIdFromCountry(): int
+    {
+        $cc = strtoupper((string) session('country_code', ''));
+
+        return $cc === 'HU' ? 6 : 2;
     }
 
     /**
