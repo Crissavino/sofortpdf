@@ -83,10 +83,11 @@ class ContactController extends Controller
     }
 
     /**
-     * Real visitor IP. Cloudflare sits in front and TrustProxies is not
-     * configured, so $request->ip() returns the CF edge IP — useless as a
-     * rate-limit key (bots rotate across edges, real visitors collide).
-     * Same approach GetIpInformation already uses.
+     * Real visitor IP. Since 2026-12-03 $request->ip() is already the
+     * visitor (TrustProxies trusts the Cloudflare ranges), so this is now
+     * belt and braces: CF-Connecting-IP first, same approach
+     * GetIpInformation uses, and $request->ip() as the fallback for
+     * direct-to-origin hits.
      */
     private function clientIp(Request $request): string
     {

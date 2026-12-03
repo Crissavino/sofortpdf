@@ -312,29 +312,61 @@ catches lock_timeout retries and idempotency guard fires.
    the session and would wipe `vad.*` keys without the snapshot/
    restore pattern in `createCustomer`. Don't refactor that away.
 
-4. **Cloudflare IS in front, and TrustProxies is NOT configured.**
-   (Verified 2026-07-19; CF went live around 2026-06-08 — week 24
-   in `bo_payment_routes`. This entry previously claimed the
-   opposite.) Consequences:
-   - `TrustProxies::$proxies` is `null`, so `$request->ip()` returns
-     the **Cloudflare edge IP**, not the visitor's. That feeds
-     `ResolveVad::findExistingVadByIp()` (Tiers 1 + 2) and the
-     contact-form rate limiter, so unrelated visitors sharing an
-     edge collide. Latent today — only one VAD rule is active, so
-     inheriting a neighbour's route changes nothing — but it turns
-     into real VAD/currency cross-contamination the moment a second
-     weighted rule goes live.
-   - Geo still resolves correctly: `GetIpInformation` reads
-     `HTTP_CF_IPCOUNTRY` / `HTTP_CF_CONNECTING_IP` straight from
-     `$_SERVER`, bypassing TrustProxies entirely.
-   - The origin (`13.60.11.219`) still answers on 80/443 when you
-     bypass CF, and those CF headers are trusted unvalidated — so
-     **country is spoofable today** by hitting the origin directly
-     with a forged `CF-IPCountry`, which influences segment and
-     currency.
-   - Fix, in this order: lock the AWS Security Group to Cloudflare
-     ranges, then set `TrustProxies::$proxies` to those ranges.
-     Do NOT use `'*'` while the origin is publicly reachable.
+4. **Cloudflare IS in front. TrustProxies ahora SÍ está configurado**
+   (desde el 2026-12-03; CF entró alrededor del 2026-06-08 — semana
+   24 en `bo_payment_routes`).
+   - Hasta esa fecha `TrustProxies::$proxies` era `null`, así que
+     `$request->ip()` devolvía el **edge de Cloudflare**, no el
+     visitante. Eso envenenaba `ResolveVad::findExistingVadByIp()`
+     (Tiers 1 + 2): el pool de edges es chico y muy reusado, y como
+     el Tier 1 consulta `bo_payment_routes WHERE ip = …` **sin
+     ninguna ventana de tiempo**, la mayoría de los visitantes
+     heredaba la ruta de un desconocido y `selectVad($country)`
+     nunca se llamaba. Medido el 2026-12-03: **28 rutas nuevas en
+     24 h** contra cientos de visitas, y el cliente 79295 (`hu`)
+     pagó en EUR el mismo día en que la regla HUF estaba activa.
+   - La detección de país **nunca estuvo rota**: `GetIpInformation`
+     lee `HTTP_CF_IPCOUNTRY` / `HTTP_CF_CONNECTING_IP` directo de
+     `$_SERVER`, sin pasar por TrustProxies.
+   - Los rangos viven en **`config/proxies.php`** (`proxies.trusted`),
+     con default hardcodeado y override por `TRUSTED_PROXIES` en el
+     `.env` (coma-separado). **Nunca `'*'`**: el origin
+     (`13.60.11.219`) sigue contestando en 80/443 si se saltea CF, y
+     con `'*'` cualquiera podría falsificar su IP y su país.
+   - El header que gana es **`X-Forwarded-For`**:
+     `Request::getClientIp()` sólo mira el set de headers confiados
+     y `CF-Connecting-IP` no tiene constante en Symfony. CF **agrega**
+     al XFF que mandó el cliente, así que lo falsificado queda a la
+     izquierda y Symfony se queda con el hop no-confiado más a la
+     derecha — el visitante real.
+   - **`X-Forwarded-Host` queda deliberadamente afuera.** CF no lo
+     manda, así que uno puesto por el cliente llega intacto; con el
+     proxy confiado, confiarlo dejaría mover `$request->getHost()` y
+     toda URL generada (y `TrustHosts` está comentado en el Kernel).
+     Para lograrlo `$headers` es `HEADER_X_FORWARDED_AWS_ELB`, que a
+     pesar del nombre es exactamente `FOR|PROTO|PORT` (`0b0011010`):
+     es el **único** bitmask multi-header que el `switch` de
+     `getTrustedHeaderNames()` acepta — cualquier otra combinación
+     cae en su `default:` y vuelve a meter HOST.
+   - **Pendiente, no hecho acá**: cerrar el Security Group de AWS a
+     los rangos de Cloudflare. Mientras el origin sea alcanzable
+     directo, el país **sigue siendo falsificable** pegándole al
+     origin con un `CF-IPCountry` forjado, porque
+     `GetIpInformation` no valida de quién viene ese header.
+
+   **Refrescar los rangos de Cloudflare** (cambian con el tiempo, y
+   nada avisa). Los del repo se bajaron el **2026-12-03**:
+   ```
+   curl -s https://www.cloudflare.com/ips-v4   # 15 rangos
+   curl -s https://www.cloudflare.com/ips-v6   # 7 rangos
+   # (o https://api.cloudflare.com/client/v4/ips en JSON)
+   ```
+   Comparar con `config/proxies.php`, actualizar la lista **y la
+   fecha del comentario**, correr
+   `tests/Feature/TrustProxiesCloudflareTest.php`, deployar con
+   `config:clear`. Si aparece un rango nuevo y no se puede deployar
+   ya, el atajo es `TRUSTED_PROXIES=…` en el `.env` del server (gana
+   sobre el default) + `config:clear`.
 
 5. **The BO is not idempotent.** Every call to pay-trial creates a
    new Stripe charge; every call to create-subscription creates a

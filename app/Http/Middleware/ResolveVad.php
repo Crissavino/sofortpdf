@@ -230,12 +230,10 @@ class ResolveVad
         // most requests. filter_var passes them (172.64/13 is public;
         // only 172.16/12 is private), so the geo lookup still runs.
         //
-        // Note $ip here is the CF edge, not the visitor — TrustProxies
-        // has no $proxies configured. It doesn't break country detection
-        // because GetIpInformation reads HTTP_CF_IPCOUNTRY /
-        // HTTP_CF_CONNECTING_IP from $_SERVER directly. It DOES affect
-        // the IP-keyed lookups in findExistingVadByIp(). See pitfall 4
-        // in CLAUDE.md.
+        // Since 2026-12-03 $ip IS the visitor: TrustProxies trusts the
+        // Cloudflare ranges (config/proxies.php). The private/reserved
+        // check above still earns its keep for direct-to-origin hits and
+        // for local dev. See pitfall 4 in CLAUDE.md.
         if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
             session(['country_code' => 'DE']);
             return 'DE';
