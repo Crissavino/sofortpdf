@@ -50,6 +50,29 @@ writing a single line.
 **`.env` is NOT in git.** To change it, ssh in and edit directly,
 then `config:clear`. Confirm the change with `grep ^KEY .env`.
 
+### `TRIAL_MARKETING_PRICE_<ISO>` — el precio tachado por moneda
+
+`TRIAL_MARKETING_PRICE` (default `2.00`) es **un único valor en EUR**: es el
+precio tachado del trial en el modal. Con un VAD que cobra en otra moneda ese
+número no significa nada — contra un trial de 290 Ft un tachado de "2 Ft" es
+absurdo y además deja `$hasTrialDiscount` en false, porque compara magnitudes
+de monedas distintas.
+
+Por eso `ResolveVad::trialMarketingPrice()` lee, para toda moneda distinta de
+EUR, `TRIAL_MARKETING_PRICE_<ISO>`: `TRIAL_MARKETING_PRICE_HUF`,
+`TRIAL_MARKETING_PRICE_RON`, etc. **Si no está cargada devuelve 0**, que es el
+caso "sin tachado": el modal muestra sólo el precio real, sin precio barrido ni
+porcentaje de descuento. EUR no cambia: sigue leyendo `TRIAL_MARKETING_PRICE`
+con el mismo default.
+
+**Pendiente en el server**: cuando entren las filas HUF del BO hay que cargar
+`TRIAL_MARKETING_PRICE_HUF` en el `.env` (con el trial a 290 Ft, algo del orden
+de `790`) y correr `config:clear`. Sin eso la ruta HUF funciona, pero el modal
+sale sin tachado.
+
+Ojo con la caché de sesión: `vad.pricing` se guarda en la sesión, así que un
+visitante que ya tenía precios resueltos no ve el cambio hasta que expire.
+
 ---
 
 ## CSS build
