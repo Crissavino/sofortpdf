@@ -17,15 +17,21 @@
     $trialDays = (int) config('services.stripe.trial_days', 2);
     $subscriptionPrice = $pricing['subscription'] ?? 39.90;
     $currency = $pricing['symbol'] ?? '€';
+    // Moneda REAL del cobro (no la del locale). Decide los decimales: HUF no
+    // los usa, así que 290 Ft se muestra "290 Ft" y no "290,00 Ft". Agregar
+    // otra moneda sin decimales = agregar su código ISO a esta lista.
+    $chargedCurrency = strtoupper((string) ($pricing['currency'] ?? 'EUR'));
+    $zeroDecimalCurrencies = ['HUF'];
+    $priceDecimals = in_array($chargedCurrency, $zeroDecimalCurrencies, true) ? 0 : 2;
     $trialPriceFormatted = $isEn
-        ? number_format($trialPrice, 2, '.', ',') . ' ' . $currency
-        : number_format($trialPrice, 2, ',', '.') . ' ' . $currency;
+        ? number_format($trialPrice, $priceDecimals, '.', ',') . ' ' . $currency
+        : number_format($trialPrice, $priceDecimals, ',', '.') . ' ' . $currency;
     $trialMarketingFormatted = $isEn
-        ? number_format($trialMarketingPrice, 2, '.', ',') . ' ' . $currency
-        : number_format($trialMarketingPrice, 2, ',', '.') . ' ' . $currency;
+        ? number_format($trialMarketingPrice, $priceDecimals, '.', ',') . ' ' . $currency
+        : number_format($trialMarketingPrice, $priceDecimals, ',', '.') . ' ' . $currency;
     $subscriptionPriceFormatted = $isEn
-        ? number_format($subscriptionPrice, 2, '.', ',') . ' ' . $currency
-        : number_format($subscriptionPrice, 2, ',', '.') . ' ' . $currency;
+        ? number_format($subscriptionPrice, $priceDecimals, '.', ',') . ' ' . $currency
+        : number_format($subscriptionPrice, $priceDecimals, ',', '.') . ' ' . $currency;
 
     // Build JSON payloads for the inline <script> in PHP — using @json with
     // multi-line array literals trips Blade's parser on nested __() calls.
@@ -99,8 +105,19 @@
         'pl' => ['symbol' => 'zł', 'rate' => 4.30, 'step' => 1],
         'ro' => ['symbol' => 'lei', 'rate' => 4.97, 'step' => 1],
     ];
+    // Moneda local de cada locale, en ISO. Si el VAD YA cobra en esa moneda el
+    // override no corresponde: el precio que llega ya está en forintos, y
+    // multiplicarlo por la tasa daría 290 × 405 = 117.450 Ft. Tampoco tiene
+    // sentido la nota "se te cobra X" cuando X es el número que se muestra.
+    $localCurrencyIso = [
+        'hu' => 'HUF',
+        'cs' => 'CZK',
+        'pl' => 'PLN',
+        'ro' => 'RON',
+    ];
     $localCfg = $localCurrencyMap[$loc] ?? null;
-    $useLocalCurrency = $localCfg !== null;
+    $chargedInLocalCurrency = ($localCurrencyIso[$loc] ?? null) === $chargedCurrency;
+    $useLocalCurrency = $localCfg !== null && !$chargedInLocalCurrency;
     $trialLocalFormatted = null;
     $marketingLocalFormatted = null;
     $chargedNote = null;
@@ -146,8 +163,8 @@
 
             {{-- Price line --}}
             @php
-                $trialNum = $isEn ? number_format($trialPrice, 2, '.', ',') : number_format($trialPrice, 2, ',', '.');
-                $marketingNum = $isEn ? number_format($trialMarketingPrice, 2, '.', ',') : number_format($trialMarketingPrice, 2, ',', '.');
+                $trialNum = $isEn ? number_format($trialPrice, $priceDecimals, '.', ',') : number_format($trialPrice, $priceDecimals, ',', '.');
+                $marketingNum = $isEn ? number_format($trialMarketingPrice, $priceDecimals, '.', ',') : number_format($trialMarketingPrice, $priceDecimals, ',', '.');
             @endphp
             <div class="spm-price-line">
                 <span class="spm-price-total-label">{{ __('payment.total_label') }}</span>

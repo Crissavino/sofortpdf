@@ -314,7 +314,7 @@ class ResolveVad
                 $currency = $data['currency'] ?: 'EUR';
                 $pricing = [
                     'trial'           => $data['trial_price'] ?: 0.69,
-                    'trial_marketing' => (float) env('TRIAL_MARKETING_PRICE', 2.00),
+                    'trial_marketing' => $this->trialMarketingPrice($currency),
                     'subscription'    => $data['subscription_price'] ?: 39.90,
                     'currency'        => $currency,
                     'symbol'          => $this->currencySymbol($currency),
@@ -407,6 +407,30 @@ class ResolveVad
                 }
             }
         }
+    }
+
+    /**
+     * Precio tachado del trial, por moneda.
+     *
+     * `TRIAL_MARKETING_PRICE` es un único valor en EUR (2.00). Con un VAD que
+     * cobra en otra moneda ese número no significa nada: contra un trial de
+     * 290 Ft un tachado de "2 Ft" es absurdo y además deja $hasTrialDiscount
+     * en false por comparar magnitudes de distinta moneda.
+     *
+     * Por moneda distinta de EUR se lee `TRIAL_MARKETING_PRICE_<ISO>` (p.ej.
+     * `TRIAL_MARKETING_PRICE_HUF`). Si no está cargada devuelve 0, que es el
+     * caso "sin tachado": el modal muestra sólo el precio real. EUR sigue
+     * leyendo `TRIAL_MARKETING_PRICE` con el mismo default de siempre.
+     */
+    private function trialMarketingPrice(string $currency): float
+    {
+        $currency = strtoupper($currency);
+
+        if ($currency === 'EUR') {
+            return (float) env('TRIAL_MARKETING_PRICE', 2.00);
+        }
+
+        return (float) env('TRIAL_MARKETING_PRICE_' . $currency, 0);
     }
 
     private function currencySymbol(string $currency): string
