@@ -170,6 +170,27 @@ class EventRowTest extends TestCase
         }
     }
 
+    public function test_el_numerador_no_lo_puede_mandar_el_cliente()
+    {
+        // `payment_succeeded` y `trial_started` los emite el SERVIDOR
+        // (PaymentController::createSubscription, despues de que el BO
+        // confirmo el cobro). Si alguno entrara a `DEL_CLIENTE`, cualquiera
+        // podria postear una conversion a `/api/log/event` y el numerador del
+        // embudo --el unico tramo que toca plata-- se volveria falsificable.
+        //
+        // El guard es de COBERTURA y no de dos nombres: recorre la lista real
+        // de los eventos con cliente, asi que si manana se agrega un tercero
+        // tambien queda protegido.
+        foreach (EventRow::EVENTOS_CON_CLIENTE as $evento) {
+            $this->assertNotContains(
+                $evento,
+                array_values(EventRow::DEL_CLIENTE),
+                "el cliente no puede emitir '$evento'"
+            );
+            $this->assertNull(EventRow::canonico($evento));
+        }
+    }
+
     public function test_un_device_desconocido_no_inventa_una_categoria()
     {
         // Las tasas por dispositivo se leen por categoria: una cuarta

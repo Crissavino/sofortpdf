@@ -405,6 +405,23 @@ class PaymentController extends Controller
             'currency'    => session('vad.pricing.currency', 'EUR'),
         ]);
 
+        // EL NUMERADOR DEL EMBUDO. Hasta hoy `funnel_events` tenia los
+        // intentos y CERO de las conversiones que salieron de ellos: los
+        // cuatro eventos vivos los emite un `fetch` del front, y el exito del
+        // cobro no lo sabe el navegador -- lo sabe este metodo, despues de que
+        // el BO contesto. Por eso es codigo de servidor y no una linea de
+        // blade.
+        //
+        // Van los DOS eventos y no uno: el cobro del trial (`payment_succeeded`)
+        // y el comienzo del trial (`trial_started`), que es el upsert de arriba
+        // con `is_trial_active`. Son dos momentos distintos de la taxonomia y
+        // los dos pueden llevar `customer_id` (`EventRow::EVENTOS_CON_CLIENTE`).
+        //
+        // Va DESPUES de la guardia de duplicados (arriba, que retorna antes):
+        // un segundo POST del mismo trial no suma una conversion.
+        $this->emitirEventoDeEmbudo($request, 'payment_succeeded', $customerId);
+        $this->emitirEventoDeEmbudo($request, 'trial_started', $customerId);
+
         // Send emails after payment (same as conversie-pdf: registration + order)
         $customer = \App\Models\Customer::find($customerId);
         if ($customer) {
@@ -434,6 +451,83 @@ class PaymentController extends Controller
     }
 
     /* ── Helpers ── */
+
+    /**
+     * Escribe una fila de `funnel_events` para un evento que solo el servidor
+     * conoce. Es el espejo de la ruta `/api/log/event` (routes/web.php:207),
+     * con tres diferencias que vienen de donde corre:
+     *
+     *  - LA SESION sale del atributo que deja `AttachFunnelSession`. Esta
+     *    disponible porque `routes/web.php` usa el grupo `web`, que es donde
+     *    el middleware esta registrado (`app/Http/Kernel.php:43`). Con el flag
+     *    apagado el middleware no setea nada, pero tampoco llegamos: la guardia
+     *    de `habilitado()` esta antes.
+     *
+     *  - LA ATRIBUCION sale de la SESION (`utm_params`, `gclid`, que escribe
+     *    `ResolveVad`) y no del cuerpo del POST: el front de pago no manda
+     *    utm, y creerle al cliente aca seria peor que no tenerlos.
+     *
+     *  - `device` QUEDA EN 'other'. El servidor no lo sabe en este punto y
+     *    deducirlo del user-agent seria leer justo lo que el diseño decidio no
+     *    guardar. Es una perdida conocida de la dimension `device` para los
+     *    dos eventos de conversion, no un dato inventado.
+     *
+     * NUNCA PUEDE HACER FALLAR EL COBRO. `EventRecorder::record()` ya difiere
+     * el INSERT a `terminating()` y captura, pero `EventRow::build()` corre
+     * in-cycle y TIRA a proposito ante un evento fuera de la taxonomia. Por eso
+     * el try/catch envuelve las dos cosas: a esta altura el cobro ya ocurrio y
+     * ninguna linea de instrumentacion vale un 500 en la pagina de pago.
+     */
+    private function emitirEventoDeEmbudo(Request $request, string $evento, $customerId): void
+    {
+        if (!\App\Src\Funnel\EventRecorder::habilitado()) {
+            return;
+        }
+
+        try {
+            $sesion = (string) $request->attributes->get(
+                \App\Http\Middleware\AttachFunnelSession::ATRIBUTO,
+                ''
+            );
+
+            $utm = (array) session('utm_params', []);
+
+            // La misma lista que `routes/web.php:212-216`. Queda duplicada a
+            // proposito: unificarla toca el camino caliente de eventos, y eso
+            // es otro ticket.
+            $ipsInternas = array_values(array_filter(array_map(
+                'trim',
+                explode(',', (string) env('INTERNAL_IPS', ''))
+            )));
+
+            \App\Src\Funnel\EventRecorder::record(\App\Src\Funnel\EventRow::build([
+                'session_id'   => $sesion,
+                'event'        => $evento,
+                'website_id'   => (int) config('services.bo.website_id'),
+                'locale'       => (string) app()->getLocale(),
+                'device'       => '',
+                // La variante la decide el servidor, igual que en la ruta: sale
+                // del id de sesion, que es HttpOnly.
+                'variant'      => \App\Src\Funnel\VariantAssigner::for(
+                    $sesion,
+                    (string) config('funnel.experiment'),
+                    (array) config('funnel.arms')
+                ),
+                'utm_source'   => $utm['utm_source'] ?? null,
+                'utm_medium'   => $utm['utm_medium'] ?? null,
+                'utm_campaign' => $utm['utm_campaign'] ?? null,
+                'has_gclid'    => (bool) (session('gclid') ?: ($utm['gclid'] ?? null)),
+                'is_internal'  => !empty($ipsInternas) && in_array($request->ip(), $ipsInternas, true),
+                'customer_id'  => $customerId,
+                'occurred_at'  => now()->format('Y-m-d H:i:s'),
+            ]));
+        } catch (\Throwable $e) {
+            Log::channel('activity')->warning('funnel_event_servidor_rechazado', [
+                'event' => $evento,
+                'motivo' => mb_substr($e->getMessage(), 0, 300),
+            ]);
+        }
+    }
 
     /**
      * Save Google Ads attribution data (same as conversie-pdf / contract-kit).
